@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>バスGPSログ</title>
+<style>
+:root{--bg:#10151c;--fg:#eef3f8;--mut:#8fa0b3;--card:#1b2430;--ok:#2fbf71;--ng:#e5484d;--ac:#3b9cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,"Hiragino Sans",sans-serif;padding:12px max(14px,env(safe-area-inset-left)) 40px}
+h1{font-size:18px;margin:4px 0 10px}.card{background:var(--card);border-radius:14px;padding:12px;margin-bottom:12px}
+select,input{width:100%;font-size:18px;padding:10px;border-radius:10px;border:1px solid #33425a;background:#0e141b;color:var(--fg)}
+button{font-size:18px;font-weight:700;border:0;border-radius:14px;padding:16px;width:100%;color:#fff;background:var(--ac);margin-top:8px}
+button.go{background:var(--ok);font-size:22px;padding:20px}button.stop{background:var(--ng);font-size:22px;padding:20px}
+button.sub{background:#34445c;font-size:15px;padding:11px}button.mark{background:#d98a00;font-size:20px;padding:18px}
+.row{display:flex;gap:8px}.row>*{flex:1}.big{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+.k{color:var(--mut);font-size:12px}.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.acc-ok{color:var(--ok)}.acc-mid{color:#e8b100}.acc-ng{color:var(--ng)}
+small{color:var(--mut)}ul{padding-left:18px;margin:6px 0}li{margin:4px 0}.s{font-size:14px}
+</style></head><body>
+<h1>長井市営バス GPSログ</h1>
+<div class="card" id="setup">
+ <div class="k">路線・方向</div>
+ <select id="route"></select>
+ <div class="k" style="margin-top:8px">便の出発時刻(メモ)</div>
+ <input id="dep" placeholder="例 9:40" inputmode="numeric">
+ <button class="go" id="start">記録を開始</button>
+</div>
+<div class="card" id="live" hidden>
+ <div class="k" id="rt"></div>
+ <div class="big" id="clock">00:00</div>
+ <div class="g" style="margin-top:6px">
+  <div><div class="k">精度</div><div id="acc" class="big" style="font-size:24px">-</div></div>
+  <div><div class="k">速度</div><div id="spd" class="big" style="font-size:24px">-</div></div>
+  <div><div class="k">記録点数</div><div id="np" class="big" style="font-size:24px">0</div></div>
+  <div><div class="k">停留所マーク</div><div id="nm" class="big" style="font-size:24px">0</div></div>
+ </div>
+ <div class="k" id="status" style="margin-top:6px"></div>
+ <input id="note" placeholder="マークのメモ(停留所名など・省略可)" style="margin-top:8px">
+ <button class="mark" id="mark">停留所に着いた(マーク)</button>
+ <button class="stop" id="stop">記録を終了して保存</button>
+</div>
+<div class="card">
+ <b>保存済みの記録</b>
+ <div id="list" class="s"></div>
+ <button class="sub" id="shareall">全部をまとめて共有・保存(JSON)</button>
+ <button class="sub" id="copyall">全部をコピー(JSON)</button>
+ <button class="sub" id="delall" style="background:#5b2a2d">全記録を削除</button>
+ <div class="k" id="msg" style="margin-top:6px"></div>
+</div>
+<div class="card s"><b>使い方</b>
+<ul><li>この画面を<b>開いたまま、画面を消さずに</b>乗車してください(画面が消える・他のアプリに切り替えると、iPhoneは位置の記録が止まります)。</li>
+<li>バスが駅前に停まっている間に「記録を開始」。終点で降りない場合も、<b>1便ごとに終了→開始</b>してください。</li>
+<li>停留所に着いたら「マーク」を押すと、その時刻と位置を残せます。</li>
+<li>データはこの端末のSafariに保存されます。乗車後に必ず共有(ファイルに保存/AirDrop/メール)で取り出してください。</li></ul></div>
+<script>
+var ROUTES=["北循環(右回り)","南循環(左回り)","致芳 往路(駅前→五十川観音)","致芳 復路(五十川観音→駅前)","伊佐沢 往路(駅前→置賜総合病院前)","伊佐沢 復路(置賜総合病院前→駅前)","平野 往路(駅前→長井南中学校前)","平野 復路(長井南中学校前→駅前)","西根 往路(駅前→里巻)","西根 復路(里巻→駅前)","豊田 往路(駅前→置賜総合病院前)","豊田 復路(置賜総合病院前→駅前)","置総 往路(駅前→置賜総合病院前)","置総 復路(置賜総合病院前→駅前)"];
+var KEY="nagai_bus_gps_v1";
+var $=function(i){return document.getElementById(i)};
+var cur=null,wid=null,wl=null,tick=null,lastSave=0;
+function load(){try{return JSON.parse(localStorage.getItem(KEY)||"[]")}catch(e){return[]}}
+function save(a){try{localStorage.setItem(KEY,JSON.stringify(a))}catch(e){$("msg").textContent="保存に失敗しました。容量不足の可能性があります。"}}
+function pad(n){return(n<10?"0":"")+n}
+function iso(t){return new Date(t).toISOString()}
+function jst(t){var d=new Date(t);return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+" "+pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds())}
+ROUTES.forEach(function(r,i){var o=document.createElement("option");o.value=i;o.textContent=r;$("route").appendChild(o)});
+try{var lr=localStorage.getItem(KEY+"_last");if(lr!==null)$("route").value=lr}catch(e){}
+function flush(){var a=load().filter(function(s){return s.id!==cur.id});a.push(cur);save(a)}
+function render(){
+ var a=load(),h="";
+ if(!a.length)h="<small>まだありません</small>";
+ a.slice().reverse().forEach(function(s){
+  h+='<div style="border-top:1px solid #2a3647;padding:8px 0"><b>'+s.route+'</b>'+(s.dep?' ('+s.dep+'発)':'')+'<br><small>'+jst(s.start)+' / 点'+s.points.length+' / マーク'+s.marks.length+'</small>'
+   +'<div class="row"><button class="sub" data-sh="'+s.id+'">共有・保存(GPX)</button><button class="sub" data-cp="'+s.id+'">コピー</button><button class="sub" data-dl="'+s.id+'" style="background:#5b2a2d">削除</button></div></div>';
+ });
+ $("list").innerHTML=h;
+}
+function gpx(s){
+ var x='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="nagai-bus-gps" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>'+esc(s.route)+'</name></metadata>\n';
+ s.marks.forEach(function(m){x+='<wpt lat="'+m[1]+'" lon="'+m[2]+'"><time>'+iso(m[0])+'</time><name>'+esc(m[3]||"mark")+'</name></wpt>\n'});
+ x+='<trk><name>'+esc(s.route+(s.dep?" "+s.dep+"発":""))+'</name><trkseg>\n';
+ s.points.forEach(function(p){x+='<trkpt lat="'+p[1]+'" lon="'+p[2]+'"><time>'+iso(p[0])+'</time><hdop>'+(p[3]==null?"":p[3])+'</hdop>'+(p[4]!=null?'<extensions><speed>'+p[4]+'</speed></extensions>':'')+'</trkpt>\n'});
+ return x+'</trkseg></trk></gpx>\n';
+}
+function esc(t){return String(t).replace(/[<>&"]/g,function(c){return{"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;"}[c]})}
+function fname(s,ext){var d=new Date(s.start);return"bus_"+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+"_"+pad(d.getHours())+pad(d.getMinutes())+"_"+s.rid+"."+ext}
+function out(blobParts,name,type,text){
+ var f;try{f=new File(blobParts,name,{type:type})}catch(e){f=null}
+ if(f&&navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:name}).catch(function(){});return}
+ var b=new Blob(blobParts,{type:type}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){a.remove();URL.revokeObjectURL(u)},3000);
+ $("msg").textContent="ダウンロードしました。共有できない場合は「コピー」を使ってください。";
+}
+function copy(t){
+ var ok=function(){$("msg").textContent="コピーしました。メモ等に貼り付けて保存してください。"};
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok,function(){fb(t,ok)})}else fb(t,ok);
+}
+function fb(t,ok){var e=document.createElement("textarea");e.value=t;document.body.appendChild(e);e.select();try{document.execCommand("copy");ok()}catch(x){$("msg").textContent="コピーできませんでした"}e.remove()}
+$("list").addEventListener("click",function(e){
+ var t=e.target,a=load(),id;
+ if(id=t.getAttribute("data-sh")){var s=a.filter(function(x){return x.id==id})[0];if(s)out([gpx(s)],fname(s,"gpx"),"application/gpx+xml")}
+ if(id=t.getAttribute("data-cp")){var s2=a.filter(function(x){return x.id==id})[0];if(s2)copy(gpx(s2))}
+ if(id=t.getAttribute("data-dl")){if(t.getAttribute("data-c")){save(a.filter(function(x){return x.id!=id}));render()}else{t.setAttribute("data-c","1");t.textContent="もう一度押すと削除"}}
+});
+$("shareall").onclick=function(){var a=load();if(!a.length)return;out([JSON.stringify(a)],"bus_gps_all.json","application/json")};
+$("copyall").onclick=function(){copy(JSON.stringify(load()))};
+var dc=0;$("delall").onclick=function(){if(dc){save([]);render();dc=0;this.textContent="全記録を削除"}else{dc=1;this.textContent="もう一度押すと全て削除"}};
+function lock(){try{if(navigator.wakeLock){navigator.wakeLock.request("screen").then(function(l){wl=l}).catch(function(){})}}catch(e){}}
+document.addEventListener("visibilitychange",function(){if(cur&&document.visibilityState==="visible")lock()});
+function accCls(a){return a<=15?"acc-ok":(a<=40?"acc-mid":"acc-ng")}
+$("start").onclick=function(){
+ if(!navigator.geolocation){$("status").textContent="この端末では位置情報が使えません";return}
+ var i=+$("route").value;
+ cur={id:Date.now(),rid:i,route:ROUTES[i],dep:$("dep").value,start:Date.now(),points:[],marks:[]};
+ try{localStorage.setItem(KEY+"_last",i)}catch(e){}
+ $("setup").hidden=true;$("live").hidden=false;$("rt").textContent=cur.route+(cur.dep?" "+cur.dep+"発":"");
+ $("status").textContent="位置情報の許可ダイアログが出たら「許可」を押してください。";
+ lock();
+ wid=navigator.geolocation.watchPosition(function(p){
+  var c=p.coords,t=p.timestamp||Date.now();
+  cur.points.push([t,+c.latitude.toFixed(7),+c.longitude.toFixed(7),c.accuracy!=null?Math.round(c.accuracy):null,c.speed!=null?+c.speed.toFixed(1):null,c.heading!=null?Math.round(c.heading):null]);
+  $("acc").textContent=Math.round(c.accuracy)+"m";$("acc").className="big "+accCls(c.accuracy);$("acc").style.fontSize="24px";
+  $("spd").textContent=c.speed!=null?Math.round(c.speed*3.6)+"km/h":"-";
+  $("np").textContent=cur.points.length;$("status").textContent="受信中 "+jst(t).slice(11);
+  if(Date.now()-lastSave>8000){lastSave=Date.now();flush()}
+ },function(e){$("status").textContent="位置情報エラー: "+e.message+"(設定で位置情報を許可してください)"},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+ tick=setInterval(function(){var s=Math.floor((Date.now()-cur.start)/1000);$("clock").textContent=pad(Math.floor(s/60))+":"+pad(s%60)},500);
+ flush();
+};
+$("mark").onclick=function(){
+ var p=cur.points[cur.points.length-1];if(!p){$("status").textContent="まだ位置を受信していません";return}
+ cur.marks.push([Date.now(),p[1],p[2],$("note").value]);$("note").value="";$("nm").textContent=cur.marks.length;flush();
+ if(navigator.vibrate)navigator.vibrate(60);
+};
+$("stop").onclick=function(){
+ if(wid!=null)navigator.geolocation.clearWatch(wid);clearInterval(tick);try{if(wl)wl.release()}catch(e){}
+ if(cur.points.length||cur.marks.length)flush();
+ cur=null;wid=null;$("live").hidden=true;$("setup").hidden=false;$("dep").value="";render();
+ $("msg").textContent="保存しました。下の「共有・保存」から取り出してください。";
+};
+window.addEventListener("beforeunload",function(e){if(cur){e.preventDefault();e.returnValue=""}});
+render();
+</script></body></html>
