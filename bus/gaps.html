@@ -24,6 +24,11 @@ small{color:#5a6b7d}label{font-size:14px}
  <div class="card"><b>見かた</b><br><small>赤・橙の太い線が、GPSが記録できていない区間です。青い線は記録済みの走行ルートです。</small><br>
  <label><input type="checkbox" id="tg" checked> 記録済みの線を表示</label>
  <div id="me2"><small></small></div></div>
+ <div class="card"><b>GPSデータを読み込む</b><br><small>GPSログで保存した「bus_gps_all.json」を選ぶと、記録した線を地図に表示します。欠けた区間は自動で探して赤く表示します。</small><br>
+ <input type="file" id="fl" accept=".json,application/json,.txt" style="margin-top:8px;width:100%">
+ <div id="ld"><small></small></div>
+ <button class="act g" id="reset" style="display:none">最初のデータに戻す</button>
+ <div id="legend"></div></div>
  <div id="list"></div>
  <div class="card"><b>走るときの注意</b><br><small>線は走行記録をもとにした目安です。実際の道路状況・交通規則に従ってください。里巻付近は細い道が多いので、安全第一でお願いします。車でもGPSログ(gps.html)で記録すれば、欠けを埋められます。</small></div>
 </div>
@@ -45,7 +50,7 @@ function draw(){
  for(var tx=Math.floor(x0/256);tx<=Math.floor(x1/256);tx++)for(var ty=Math.floor(y0/256);ty<=Math.floor(y1/256);ty++){
   var n=Math.pow(2,tz);if(ty<0||ty>=n)continue;var im=tile(tz,((tx%n)+n)%n,ty);
   if(im.ok)cx.drawImage(im,(tx*256-x0)*sc,(ty*256-y0)*sc,256*sc+0.5,256*sc+0.5)}
- if(showTracks)DATA.tracks.forEach(function(t){line(t.pts,"rgba(30,100,220,.75)",3)});
+ if(showTracks)DATA.tracks.forEach(function(t){line(t.pts,t.col||"rgba(30,100,220,.75)",3)});
  DATA.gaps.forEach(function(g){var c=g.prio=="高"?"#d6303a":"#e07b00";line(g.pts,"#fff",9);line(g.pts,c,6,g.prio=="高"?[10,6]:[])});
  DATA.gaps.forEach(function(g){var m=g.pts[Math.floor(g.pts.length/2)];dot(m[0],m[1],g.prio=="高"?"#d6303a":"#e07b00",11,"");var s=toS(m[0],m[1]);cx.fillStyle="#fff";cx.font="bold 12px sans-serif";cx.textAlign="center";cx.fillText(g.id,s[0],s[1]+4);cx.textAlign="left"});
  DATA.marks.forEach(function(m){dot(m.pos[0],m.pos[1],m.kind=="app"?"#7b3fc4":"#1f9d55",8,m.name)});
@@ -74,10 +79,38 @@ function card(tag,cls,title,note,pts,extra){var d=document.createElement("div");
  d.innerHTML='<span class="tag '+cls+'">'+tag+'</span><b>'+title+'</b><br><small>'+note+'</small><br>';
  var b=document.createElement("button");b.className="act";b.textContent="地図で見る";b.onclick=function(){fit(pts)};d.appendChild(b);
  var a=document.createElement("a");a.className="act";a.target="_blank";a.rel="noopener";a.href="https://www.google.com/maps/dir/?api=1&destination="+s[0]+","+s[1]+"&travelmode=driving";a.textContent="ここへナビ(Googleマップ)";d.appendChild(a);
- if(extra){var e=document.createElement("div");e.innerHTML=extra;d.appendChild(e)}L.appendChild(d)}
-DATA.gaps.forEach(function(g){card("欠け"+g.id+"/"+g.prio,g.prio=="高"?"hi":"mid",g.name+'(約'+g.len+'m)',g.note,g.pts)});
-DATA.marks.forEach(function(m){card(m.kind=="app"?"確認":"終点",m.kind=="app"?"app":"term",m.name,m.note,[m.pos])});
+ L.appendChild(d)}
+function buildList(){L.innerHTML="";
+ if(!DATA.gaps.length){var d=document.createElement("div");d.className="card";d.innerHTML="<b>欠けた区間は見つかりませんでした</b>";L.appendChild(d)}
+ DATA.gaps.forEach(function(g){card("欠け"+g.id+"/"+g.prio,g.prio=="高"?"hi":"mid",g.name+'(約'+g.len+'m)',g.note,g.pts)});
+ DATA.marks.forEach(function(m){card(m.kind=="app"?"確認":"終点",m.kind=="app"?"app":"term",m.name,m.note,[m.pos])})}
+var ORIG=JSON.parse(JSON.stringify(DATA));buildList();
+// ---- データ読み込み ----
+var COLS=["#1e64dc","#0a9d8f","#8a3fd1","#d9822b","#c2185b","#5a8f00","#00838f","#6d4c41","#455a64","#e64a19"];
+function dist(a,b){return Math.hypot((a[0]-b[0])*111000,(a[1]-b[1])*87500)}
+function rdp(p,e){if(p.length<3)return p;var a=p[0],b=p[p.length-1],bx=(b[1]-a[1])*87500,by=(b[0]-a[0])*111000,L2=Math.hypot(bx,by),best=-1,bi=0;
+ for(var i=1;i<p.length-1;i++){var px=(p[i][1]-a[1])*87500,py=(p[i][0]-a[0])*111000,dd=L2?Math.abs(px*by-py*bx)/L2:Math.hypot(px,py);if(dd>best){best=dd;bi=i}}
+ if(best>e)return rdp(p.slice(0,bi+1),e).slice(0,-1).concat(rdp(p.slice(bi),e));return [a,b]}
+function fmt(t){var d=new Date(t);return (d.getMonth()+1)+"/"+d.getDate()+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)+":"+("0"+d.getSeconds()).slice(-2)}
+function load(arr){
+ var g={},order=[];
+ arr.forEach(function(s){var k=(s.route||"?")+"|"+new Date(s.start).toDateString()+"|"+(s.rid);if(!g[k]){g[k]={name:s.route,pts:[],start:s.start};order.push(k)}
+  (s.points||[]).forEach(function(p){if((p[3]==null?99:p[3])<=30)g[k].pts.push(p)})});
+ var tracks=[],gaps=[],n=1,leg=[];
+ order.forEach(function(k,i){var G=g[k];G.pts.sort(function(a,b){return a[0]-b[0]});if(G.pts.length<2)return;
+  var pp=G.pts.map(function(p){return [p[1],p[2]]});var col=COLS[i%COLS.length];
+  tracks.push({name:G.name,pts:rdp(pp,3),col:col});leg.push([G.name+" "+fmt(G.start).split(" ")[0],col]);
+  for(var j=1;j<G.pts.length;j++){var dt=(G.pts[j][0]-G.pts[j-1][0])/1000,dd=dist(pp[j-1],pp[j]);
+   if(dt>=3&&dd>60)gaps.push({id:n++,name:"自動検出: "+G.name,prio:dd>300?"高":"中",note:fmt(G.pts[j-1][0])+" から "+Math.round(dt)+"秒間・約"+Math.round(dd)+"m 記録がありません。",pts:[pp[j-1],pp[j]],len:Math.round(dd)})}});
+ DATA={tracks:tracks,gaps:gaps,marks:ORIG.marks};
+ document.getElementById("legend").innerHTML=leg.map(function(x){return '<span style="display:inline-block;margin:4px 10px 0 0;font-size:13px"><span style="display:inline-block;width:22px;height:5px;background:'+x[1]+';vertical-align:middle;margin-right:4px"></span>'+x[0]+'</span>'}).join("");
+ buildList();var all=[];tracks.forEach(function(t){all=all.concat(t.pts)});if(all.length)fit(all);draw();
+ document.querySelector("#ld small").textContent="読み込みました: 記録 "+order.length+" 件・点 "+arr.reduce(function(a,s){return a+(s.points||[]).length},0)+"・欠け "+gaps.length+" 件";
+ document.getElementById("reset").style.display="inline-block"}
+document.getElementById("fl").onchange=function(){var f=this.files[0];if(!f)return;var r=new FileReader();r.onload=function(){try{var a=JSON.parse(r.result);if(!Array.isArray(a))throw 0;load(a);try{localStorage.setItem("nagai_gaps_data",r.result)}catch(e){}}catch(e){document.querySelector("#ld small").textContent="読み込めませんでした。bus_gps_all.json を選んでください。"}};r.readAsText(f)};
+document.getElementById("reset").onclick=function(){DATA=JSON.parse(JSON.stringify(ORIG));document.getElementById("legend").innerHTML="";buildList();var all=[];DATA.tracks.forEach(function(t){all=all.concat(t.pts)});fit(all);try{localStorage.removeItem("nagai_gaps_data")}catch(e){}this.style.display="none";document.querySelector("#ld small").textContent="最初のデータに戻しました"};
 // 開始
 window.addEventListener("resize",resize);resize();
 var all=[];DATA.tracks.forEach(function(t){all=all.concat(t.pts)});fit(all.length?all:[[38.1,140.0]]);locate();
+try{var sv=localStorage.getItem("nagai_gaps_data");if(sv)load(JSON.parse(sv))}catch(e){}
 </script></body></html>
